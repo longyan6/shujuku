@@ -65,7 +65,9 @@
             <div class="file-panel"><label class="upload"><input id="fileInput" type="file" multiple accept=".xlsx,.xls,.xlsm,.ods,.csv,.tsv,.txt" onchange="readFiles(this.files)"><b class="upload-title">点击选择号码文件</b><span class="upload-help muted">支持 Excel、ODS、CSV、TSV、TXT<br>自动读取全部工作表、全部行和全部列</span></label><div id="fileInfo" class="file-status">尚未选择文件</div></div>
             <div><textarea id="pasteInput" class="control" rows="3" placeholder="也可以直接粘贴号码，每行一个"></textarea></div>
           </div>
-          <div class="actions"><button id="queryBtn" class="btn primary" onclick="startQuery()">开始查重并自动入库</button><button class="btn" onclick="clearInput()">清空</button><button id="downloadBtn" class="btn green hidden" onclick="downloadResults()">下载 Excel 结果</button><span class="muted">本次查询会自动登记到当前账号所属组</span></div>
+          <div class="actions"><button id="queryBtn" class="btn primary" onclick="startQuery()">开始查重并自动入库</button>
+            <button id="lookupBtn" class="btn hidden" onclick="startQuery(true)">不入库查重</button>
+            <button id="clearBtn" class="btn" onclick="clearInput()">清空</button><button id="downloadBtn" class="btn green hidden" onclick="downloadResults()">下载 Excel 结果</button><span class="muted" id="queryHint">本次查询会自动登记到当前账号所属组</span></div>
           <div id="queryMsg"></div><div id="progress" class="progress hidden"><div id="bar" class="bar"></div></div>
         </div>
         <div id="resultCard" class="card hidden"><div id="stats" class="stats"></div><div class="tablewrap"><table><thead><tr><th>原始输入</th><th>标准号码</th><th>查重结果</th><th>涉及组别与组员</th><th>本次登记</th></tr></thead><tbody id="resultBody"></tbody></table></div></div>
@@ -105,8 +107,13 @@
       if(name==='login'){const r=await rpc('app_login',{n:args[0],p:args[1]});return{token:r.token,user:{id:r.id,username:r.username,displayName:r.displayName,groupName:r.groupName,role:r.role==='admin'?'管理员':'组员',isPrimary:r.isPrimary,adminLevel:Number(r.adminLevel||3),parentId:r.parentId,permissions:r.permissions||{}}}}
       if(name==='getSessionInfo'){const r=await rpc('app_session_info',{t:args[0]});return{id:r.id,username:r.username,displayName:r.displayName,groupName:r.groupName,role:r.role==='admin'?'管理员':'组员',isPrimary:r.isPrimary,adminLevel:Number(r.adminLevel||3),parentId:r.parentId,permissions:r.permissions||{}}}
       if(name==='logout'){return rpc('app_logout',{t:args[0]})}
-      if(name==='queryAndStore'){const r=await rpc('app_query_batch',{t:args[0],items:args[1]});const results=(r.items||[]).map(x=>{const gm=new Map();(x.owners||[]).forEach(o=>{const groupName=String(o.group||'');if(!gm.has(groupName))gm.set(groupName,[]);gm.get(groupName).push({displayName:o.member,username:o.username||''})});return{original:x.raw,number:x.number||'',status:x.duplicate?'重复':'不重复',groups:[...gm].map(([name,members])=>({name,members})),recordedAs:state.user.groupName?`${state.user.groupName} · ${state.user.displayName}`:state.user.displayName}});return{results,counts:{raw:r.total,duplicate:r.duplicate,new:r.new}}}
-      if(name==='recordQueryActivity')return true;
+      if(name==='queryAndStore'||name==='lookupOnly'){
+        const preview=name==='lookupOnly';
+        const items=preview?{mode:'lookup_only',numbers:args[1]}:args[1];
+        const r=await rpc('app_query_batch',{t:args[0],items});
+        if(preview && r?.mode!=='lookup_only')throw new Error('不入库查重暂不可用，请刷新后再试。');
+        const results=(r.items||[]).map(x=>{const gm=new Map();(x.owners||[]).forEach(o=>{const groupName=String(o.group||'');if(!gm.has(groupName))gm.set(groupName,[]);gm.get(groupName).push({displayName:o.member,username:o.username||''})});return{original:x.raw,number:x.number||'',status:x.duplicate?'重复':'不重复',groups:[...gm].map(([name,members])=>({name,members})),recordedAs:preview?'未入库':state.user.groupName?`${state.user.groupName} · ${state.user.displayName}`:state.user.displayName}});return{results,counts:{raw:r.total,duplicate:r.duplicate,new:r.new}}}
+
       if(name==='changeMyPassword')return rpc('app_change_password',{t:args[0],oldp:args[1],newp:args[2]});
       if(name==='getBootstrapState')return{initialized:true};
       if(name==='adminGetDashboard')return rpc('app_admin_dashboard',{t:args[0]});
@@ -124,12 +131,45 @@
     async function checkBootstrap(){try{const r=await server('getBootstrapState');if(!r.initialized){$('loginCard').classList.add('hidden');$('setupCard').classList.remove('hidden')}}catch(e){message('loginMsg',e.message,true)}}
     async function finishSetup(){const b=$('setupBtn');b.disabled=true;message('setupMsg','');try{await server('initializeFirstAdmin',$('setupUser').value,$('setupPass').value);$('setupCard').classList.add('hidden');$('loginCard').classList.remove('hidden');$('loginUser').value=$('setupUser').value;message('loginMsg','管理员创建成功，请登录。')}catch(e){message('setupMsg',e.message,true)}finally{b.disabled=false}}
     async function restore(){const t=sessionStorage.getItem('dedupeToken');if(!t)return;try{state.token=t;state.user=await server('getSessionInfo',t);openApp()}catch(e){state.token='';state.user=null;sessionStorage.clear();message('loginMsg','登录已失效，请重新登录。',true)}}
-    function openApp(){sessionStorage.setItem('dedupeUser',JSON.stringify(state.user));$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('who').textContent=`${state.user.groupName} · ${state.user.displayName}`;if(state.user.role==='管理员')$('adminTab').classList.remove('hidden');}
+    function openApp(){sessionStorage.setItem('dedupeUser',JSON.stringify(state.user));$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('who').textContent=`${state.user.groupName} · ${state.user.displayName}`;
+      $('adminTab').classList.toggle('hidden',state.user.role!=='管理员');
+      $('lookupBtn').classList.toggle('hidden',!canPreview());
+      $('queryHint').textContent=canPreview()?'不入库查重仅显示结果，不登记号码或查询记录。':'本次查询会自动登记到当前账号所属组';
+    }
+    function canPreview(){return state.user?.isPrimary===true && state.user.role==='管理员'}
     async function doLogout(){try{await server('logout',state.token)}catch(e){}sessionStorage.clear();location.reload()}
     function showPage(name,btn){document.querySelectorAll('.page').forEach(x=>x.classList.add('hidden'));$('page-'+name).classList.remove('hidden');document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));if(btn)btn.classList.add('active')}
     async function readFiles(files){state.fileValues=[];let cells=0;for(const file of files){const ext=file.name.split('.').pop().toLowerCase();if(ext==='txt'||ext==='csv'||ext==='tsv'){const text=await file.text();const vals=text.split(/\r?\n/).flatMap(line=>line.split(ext==='tsv'?'\t':','));state.fileValues.push(...vals);cells+=vals.length;}else{const wb=XLSX.read(await file.arrayBuffer(),{type:'array',raw:false});wb.SheetNames.forEach(n=>{const rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:false,defval:''});rows.forEach(row=>row.forEach(v=>{if(String(v).trim()){state.fileValues.push(String(v));cells++;}}));});}}$('fileInfo').textContent=`已读取 ${files.length} 个文件，共 ${cells.toLocaleString()} 个非空单元格（原始读取，包含标题和重复项）`;}
     function clearInput(){state.fileValues=[];state.results=[];state.counts=null;state.lastQueryId='';$('fileInput').value='';$('pasteInput').value='';$('fileInfo').textContent='尚未选择文件';$('queryBtn').disabled=false;message('queryMsg','');$('bar').style.width='0%';$('progress').classList.add('hidden');$('stats').innerHTML='';$('resultBody').innerHTML='';$('resultCard').classList.add('hidden');$('downloadBtn').classList.add('hidden')}
-    async function startQuery(){const pasted=$('pasteInput').value.split(/\r?\n/).filter(x=>x.trim());const all=[...state.fileValues,...pasted];if(!all.length){message('queryMsg','请先上传文件或粘贴号码。',true);return}const unique=new Map();let invalid=0,inputDuplicates=0;all.forEach(raw=>{const digits=String(raw??'').replace(/\D/g,'');if(!digits){invalid++;return}const matchKey=digits.length===11&&digits[0]==='1'?digits.slice(1):digits;if(unique.has(matchKey))inputDuplicates++;else unique.set(matchKey,String(raw))});const work=[...unique.values()];const btn=$('queryBtn');btn.disabled=true;state.results=[];state.counts={raw:all.length,valid:work.length,invalid,inputDuplicates,duplicate:0,new:0,stored:0};$('progress').classList.remove('hidden');$('bar').style.width='0%';const queryId=crypto.randomUUID?crypto.randomUUID():String(Date.now());state.lastQueryId=queryId;const background=[];try{if(!work.length){renderResults();message('queryMsg','没有读取到含数字的号码。',true);return}const size=30000;for(let i=0;i<work.length;i+=size){const batch=work.slice(i,i+size);const r=await server('queryAndStore',state.token,batch,queryId);state.results.push(...r.results);state.counts.duplicate+=Number(r.counts.duplicate||0);state.counts.new+=Number(r.counts.new||0);$('bar').style.width=Math.min(100,Math.round((i+r.counts.raw)/work.length*100))+'%';renderResults();message('queryMsg',`结果已显示，正在后台登记…`);background.push(server('recordQueryActivity',state.token,batch,queryId,r.counts))}Promise.allSettled(background).then(rows=>{if(state.lastQueryId!==queryId)return;const failed=rows.filter(x=>x.status==='rejected');if(failed.length)message('queryMsg','结果已显示，但部分后台登记失败，请重试。',true);else{state.counts.stored=work.length;message('queryMsg',`结果已显示，后台登记完成 ${work.length.toLocaleString()} 条。`)}})}catch(e){message('queryMsg',e.message,true)}finally{btn.disabled=false}}
+    async function startQuery(preview=false){
+      if($('queryBtn').disabled || (preview && !canPreview()))return;
+      const pasted=$('pasteInput').value.split(/\r?\n/).filter(x=>x.trim());const all=[...state.fileValues,...pasted];if(!all.length){message('queryMsg','请先上传文件或粘贴号码。',true);return}const unique=new Map();let invalid=0,inputDuplicates=0;all.forEach(raw=>{const digits=String(raw??'').replace(/\D/g,'');if(!digits){invalid++;return}const matchKey=digits.length===11&&digits[0]==='1'?digits.slice(1):digits;if(unique.has(matchKey))inputDuplicates++;else unique.set(matchKey,String(raw))});const work=[...unique.values()];
+      const controls=['queryBtn','lookupBtn','clearBtn','fileInput','pasteInput'].map($);
+      controls.forEach(el=>el.disabled=true);
+      $('resultCard').classList.add('hidden');
+      $('downloadBtn').classList.add('hidden');
+      state.results=[];
+      state.counts={raw:all.length,valid:work.length,invalid,inputDuplicates,duplicate:0,new:0,stored:0};
+      $('progress').classList.remove('hidden');
+      $('bar').style.width='0%';
+      try{
+        if(!work.length){renderResults();message('queryMsg','没有读取到含数字的号码。',true);return}
+        message('queryMsg',preview?'正在查重，不入库…':'正在查重并自动入库…');
+        const size=30000;
+        for(let i=0;i<work.length;i+=size){
+          const batch=work.slice(i,i+size);
+          const r=await server(preview?'lookupOnly':'queryAndStore',state.token,batch);
+          state.results.push(...r.results);
+          state.counts.duplicate+=Number(r.counts.duplicate||0);
+          state.counts.new+=Number(r.counts.new||0);
+          if(!preview)state.counts.stored+=batch.length;
+          $('bar').style.width=Math.min(100,Math.round((i+r.counts.raw)/work.length*100))+'%';
+          renderResults();
+        }
+        message('queryMsg',preview?'查重完成，共 '+work.length.toLocaleString()+' 条，本次未入库。':'结果已显示，后台登记完成 '+work.length.toLocaleString()+' 条。');
+      }catch(e){message('queryMsg',e.message,true)}
+      finally{controls.forEach(el=>el.disabled=false)}
+    }
     function ownerRows(groups){return(groups||[]).flatMap(g=>{const members=g.members||[];return g.name?[{group:g.name,names:members.map(m=>m.displayName).join('、')}]:members.map(m=>({group:'',names:m.displayName}))})}
     function ownerListRows(owners){const rows=[],grouped=new Map();(owners||[]).forEach(o=>{if(!o?.member)return;const group=String(o.group||'');if(!group){rows.push({group:'',names:o.member});return}if(!grouped.has(group)){const row={group,names:[]};grouped.set(group,row);rows.push(row)}grouped.get(group).names.push(o.member)});return rows.map(x=>({group:x.group,names:Array.isArray(x.names)?x.names.join('、'):x.names}))}
     function ownerRowsHtml(rows){const items=(rows||[]).map(x=>`<div class="groupitem"><span class="group-label">${x.group?`<span class="tag">${esc(x.group)}</span>`:''}</span><span class="group-members">${esc(x.names)}</span></div>`).join('');return items?`<div class="owner-grid">${items}</div>`:''}
